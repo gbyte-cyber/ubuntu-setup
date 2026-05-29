@@ -1,0 +1,4 @@
+# Secrets — never push these
+*.zip
+windows-inventory.json
+windows-inventory.md
