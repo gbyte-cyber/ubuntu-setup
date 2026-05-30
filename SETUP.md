@@ -1,15 +1,16 @@
-# Kubuntu workstation setup — for an SRE who builds with Claude
+# CachyOS workstation setup — for an SRE who builds with Claude
 
 A two-phase setup. **Phase A** is a short list of commands you type by hand to get
 from a blank disk to a working KDE desktop with Claude Code logged in. **Phase B**
 is everything else — you paste one prompt and Claude Code does it while you watch.
 
-> **Why Kubuntu, not manual Sway/Btrfs/LUKS?**
-> The earlier playbook hand-built LUKS2 + Btrfs subvolumes + debootstrap + GRUB. It
-> works, but GRUB can't unlock `argon2id` LUKS2, and every misstep meant a LiveUSB
-> rescue. Kubuntu's graphical installer does encryption, partitioning, EFI, and GRUB
-> **correctly and bootably** in six clicks. Sway, Btrfs, KVM, and the SRE toolchain
-> are all added *afterward* from a working desktop — see Phase B.
+> **Why CachyOS?**
+> Arch-based rolling release with an optimized kernel (EEVDF scheduler, PGO+LTO compiled;
+> BORE available as an opt-in variant). NVIDIA drivers, SRE tooling, and KVM all install
+> from official repos or AUR — no PPAs, no curl-pipe-bash scripts, no broken repo URLs.
+> Btrfs + snapper + snap-pac ship pre-configured and work correctly because CachyOS uses
+> systemd-boot (no GRUB/argon2id LUKS2 incompatibility). paru (AUR helper) pre-installed.
+> Plasma 6, always current.
 
 ---
 
@@ -17,34 +18,38 @@ is everything else — you paste one prompt and Claude Code does it while you wa
 
 ### A1. Make the install USB (on any working machine)
 
-1. Download **Kubuntu 24.04 LTS** ISO from `kubuntu.org/getkubuntu`.
-2. Write it with **Rufus** (`rufus.ie`) or **balenaEtcher** — accept defaults.
+1. Download the **CachyOS KDE** ISO from `cachyos.org/download`.
+2. Write it with **Rufus** (`rufus.ie`) in DD mode, or **balenaEtcher** — accept defaults.
 
 ### A2. BIOS/UEFI (one reboot into firmware: Del / F2)
 
-Enable: **Virtualization (VT-x/AMD-V)**, **TPM 2.0**. Leave **Secure Boot ON**.
-Set **CSM/Legacy = off** (pure UEFI). Save and boot the USB.
+Enable: **Virtualization (VT-x/AMD-V)**, **TPM 2.0**, **IOMMU (VT-d/AMD-Vi)**.
+Leave **Secure Boot ON** (CachyOS ships signed bootloader). Set **CSM/Legacy = off**.
+Save and boot the USB.
 
-### A3. Install Kubuntu (graphical installer — no typing)
+### A3. Install CachyOS (Calamares graphical installer)
 
-Boot USB → **Install Kubuntu**. Click through:
+Boot USB → **Install CachyOS**. Click through:
 
-1. Language, keyboard, connect WiFi.
-2. **Normal installation**. Tick *“Download updates”* and *“Install third-party software.”*
-3. **Erase disk and install Kubuntu.**
-4. ✅ **Optional basic security:** tick *“Encrypt the new Kubuntu installation.”*
-   Set a passphrase you won't lose. (This is installer-managed LUKS — it **boots fine**,
-   unlike the manual path. Skip the tick if you'd rather have no disk encryption.)
-5. Set hostname + your user (`jgonzalez`) + password. Tick *“Require password to log in.”*
-6. Install → **Restart** → remove USB.
+1. Language, keyboard, timezone.
+2. **Partitioning:** "Erase disk". Tick **"Encrypt system (LUKS2)"** — set a passphrase.
+   Tick **"Use Btrfs"** — the installer creates `@`, `@home`, `@log`, `@cache`,
+   `@snapshots` subvolumes automatically, and configures systemd-boot correctly.
+3. Set hostname + user (`jgonzalez`) + password.
+4. Install → **Restart** → remove USB.
 
-You boot to the SDDM login screen, then the KDE Plasma desktop. Firefox is already installed.
+You boot to the SDDM login screen (LUKS passphrase first), then KDE Plasma 6.
 
 ### A4. First commands (open **Konsole** from the app menu)
 
 ```bash
-sudo apt update
-sudo apt install -y git nodejs npm
+# Full system update first (paru handles both pacman + AUR, pre-installed on CachyOS):
+paru -Syu
+
+# Essential tools + Node for Claude Code:
+sudo pacman -S --needed git base-devel curl wget unzip jq nodejs npm
+
+# Claude Code:
 sudo npm install -g @anthropic-ai/claude-code
 ```
 
@@ -54,14 +59,45 @@ sudo npm install -g @anthropic-ai/claude-code
 claude
 ```
 
-It prints a login URL. Firefox is already on the system — paste the URL, authorize,
-done. (If the version of Claude Code complains Node is too old, see *Phase B note 1*.)
+It prints a login URL. Firefox is already on the system — paste the URL, authorize, done.
 
-### A6. Get the playbook and hand off
+### A6. NVIDIA driver (RTX 20xx and newer — one command)
 
 ```bash
-git clone https://github.com/gbyte-cyber/ubuntu-setup ~/ubuntu-setup
-cd ~/ubuntu-setup
+sudo pacman -S nvidia nvidia-utils nvidia-settings
+# Reboot so the driver activates and nouveau is blacklisted automatically:
+sudo reboot
+```
+
+After reboot verify: `nvidia-smi` should show your GPU and driver version.
+
+### A7. Snapper (Btrfs snapshots — tune the pre-installed config)
+
+CachyOS ships snapper, snap-pac, and btrfs-progs pre-installed and pre-configured.
+You only need to adjust the retention policy and verify the timers are running:
+
+```bash
+# Tune retention (default keeps too many):
+sudo sed -i 's/^TIMELINE_LIMIT_HOURLY=.*/TIMELINE_LIMIT_HOURLY="5"/;
+             s/^TIMELINE_LIMIT_DAILY=.*/TIMELINE_LIMIT_DAILY="7"/;
+             s/^TIMELINE_LIMIT_WEEKLY=.*/TIMELINE_LIMIT_WEEKLY="2"/;
+             s/^TIMELINE_LIMIT_MONTHLY=.*/TIMELINE_LIMIT_MONTHLY="1"/;
+             s/^TIMELINE_LIMIT_YEARLY=.*/TIMELINE_LIMIT_YEARLY="0"/' \
+             /etc/snapper/configs/root
+
+sudo systemctl enable --now snapper-timeline.timer snapper-cleanup.timer snapper-boot.timer
+snapper list   # should show existing boot snapshots
+```
+
+snap-pac automatically creates pre/post snapshots on every `paru`/`pacman` transaction.
+To roll back: reboot → at the systemd-boot menu, pick a snapshot → boot,
+then `sudo snapper rollback`.
+
+### A8. Get the playbook and hand off
+
+```bash
+git clone https://github.com/gbyte-cyber/ubuntu-setup ~/setup
+cd ~/setup
 claude
 ```
 
@@ -72,32 +108,34 @@ Then paste the **Phase B bootstrap prompt** below. That's the end of hand-typing
 ## Phase B — paste this into Claude Code
 
 ```
-You are configuring a fresh Kubuntu 24.04 (KDE Plasma) workstation for an SRE/DevOps
-engineer who builds products with Claude's help. The OS is already installed, booting,
-and on a working KDE desktop. This repo (~/ubuntu-setup) has the task reference below.
+You are configuring a fresh CachyOS (KDE Plasma 6, Arch-based) workstation for an
+SRE/DevOps engineer who builds products with Claude's help. The OS is installed,
+booting, NVIDIA driver active, Btrfs+snapper snapshots enabled. This repo (~/setup)
+has the task reference below.
 
 HARD GUARDRAILS — do not cross these without asking me first:
-- NEVER modify GRUB, the EFI partition, /etc/default/grub, the bootloader, or run
-  grub-install / efibootmgr. The installer configured boot correctly. Leave it alone.
+- NEVER modify the EFI partition, systemd-boot config, or run bootctl / efibootmgr.
+  The installer configured boot correctly. Leave it alone.
 - NEVER change SDDM or the display-manager config in a way that could prevent login.
 - NEVER reformat, repartition, or run cryptsetup/mkfs on any disk.
 - NEVER run rm -rf on a path outside the project workspace.
-- Install one logical group at a time, verify it works, then move on. If a package is
-  missing or a repo URL changed, adapt (apt → upstream .deb → build from source) — but
-  do not touch boot/disk/login to fix it.
+- Prefer pacman for official packages, paru for AUR. Only fall back to curl-pipe-bash
+  or manual builds if the package genuinely does not exist in either. Never add
+  third-party repos without asking.
+- Install one logical group at a time, verify it works, then move on.
 
 Do these in order, verifying each before the next:
-1. SRE toolchain: AWS CLI v2, kubectl, helm, k9s, kind, OpenTofu, Docker CE, uv, fnm,
-   VS Code. (Reference commands in SETUP.md “Toolchain reference”.)
+1. SRE toolchain: AWS CLI v2, kubectl, helm, k9s, kind, OpenTofu, Docker, uv, fnm,
+   VS Code. (Reference commands in SETUP.md "Toolchain reference".)
 2. KVM + virt-manager + swtpm, ready for a Windows 11 VM (don't create the VM yet —
    tell me when the stack is ready and I'll supply the ISO).
-3. Restore pair-coder project state: run ~/ubuntu-setup/restore.sh once I confirm the
+3. Restore pair-coder project state: run ~/setup/restore.sh once I confirm the
    backup drive is mounted (the *.zip bundles are not in this repo — I'll provide them).
 4. Install the least-privilege Claude Code settings.json from
    .claude-settings-starter.json (only if I don't already have one).
 
-OPTIONAL, only if I ask: Sway as a second session alongside KDE, Btrfs snapshots,
-offsite backups. Don't start these unprompted.
+OPTIONAL, only if I ask: Sway as a second session alongside KDE, offsite backups.
+Don't start these unprompted.
 
 Confirm you understand the guardrails, then begin with step 1.
 ```
@@ -106,139 +144,163 @@ Confirm you understand the guardrails, then begin with step 1.
 
 ## Toolchain reference (Claude executes these in Phase B)
 
-> These are the same commands as the old §4–§5, kept as a reference for Claude. You do
-> not type these by hand.
-
-**Note 1 — Node version:** Ubuntu's `nodejs` is 18.x, fine for Claude Code. If a future
-release needs newer: `curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -`
-then `sudo apt install -y nodejs`.
+> pacman/paru replaces every PPA, curl-pipe-bash install, and broken repo URL
+> from the Kubuntu playbook. All packages are either in the official Arch repos
+> or AUR.
 
 ### AWS CLI v2
+
 ```bash
-curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
-cd /tmp && unzip -q awscliv2.zip && sudo ./aws/install && aws --version
+paru -S aws-cli-v2
+aws --version
 ```
 
 ### kubectl, helm, k9s, kind
-```bash
-sudo install -m 0755 -d /etc/apt/keyrings
-curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.31/deb/Release.key \
-  | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.31/deb/ /' \
-  | sudo tee /etc/apt/sources.list.d/kubernetes.list
-curl https://baltocdn.com/helm/signing.asc | sudo gpg --dearmor -o /etc/apt/keyrings/helm.gpg
-echo "deb [signed-by=/etc/apt/keyrings/helm.gpg] https://baltocdn.com/helm/stable/debian/ all main" \
-  | sudo tee /etc/apt/sources.list.d/helm.list
-sudo apt update && sudo apt install -y kubectl helm jq
 
-K9S_VER=$(curl -fsSL https://api.github.com/repos/derailed/k9s/releases/latest | jq -r .tag_name)
-curl -fsSL "https://github.com/derailed/k9s/releases/download/${K9S_VER}/k9s_Linux_amd64.tar.gz" \
-  | sudo tar -xz -C /usr/local/bin k9s
-KIND_VER=$(curl -fsSL https://api.github.com/repos/kubernetes-sigs/kind/releases/latest | jq -r .tag_name)
-sudo curl -fsSL -o /usr/local/bin/kind "https://kind.sigs.k8s.io/dl/${KIND_VER}/kind-linux-amd64"
-sudo chmod +x /usr/local/bin/kind
+```bash
+sudo pacman -S kubectl helm k9s
+paru -S kind-bin
+kubectl version --client && helm version --short && k9s version --short && kind version
 ```
 
-### OpenTofu (+ optional Terraform)
+### OpenTofu
+
 ```bash
-curl -fsSL https://get.opentofu.org/install-opentofu.sh -o /tmp/i.sh
-chmod +x /tmp/i.sh && sudo /tmp/i.sh --install-method deb
+paru -S opentofu
+tofu --version
 ```
 
-### Docker CE (official repo)
+### Docker
+
 ```bash
-curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" \
-  | sudo tee /etc/apt/sources.list.d/docker.list
-sudo apt update
-sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-sudo usermod -aG docker "$USER"   # log out/in for group to apply
+sudo pacman -S docker docker-compose docker-buildx
+sudo systemctl enable --now docker
+sudo usermod -aG docker "$USER"
+# Log out/in for group to apply, then:
+docker run --rm hello-world
 ```
 
-### uv (Python) + fnm (Node)
+### uv (Python) + fnm (Node version manager)
+
 ```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-curl -fsSL https://fnm.vercel.app/install | bash -s -- --skip-shell
+# uv is in cachyos-extra repo:
+sudo pacman -S uv
+# fnm is in AUR:
+paru -S fnm
 echo 'eval "$(fnm env --use-on-cd)"' >> ~/.bashrc
+source ~/.bashrc
+fnm install --lts && fnm default lts-latest
+node --version   # should show LTS version via fnm
+uv --version
 ```
 
 ### VS Code
+
 ```bash
-wget -qO- https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor \
-  | sudo tee /etc/apt/keyrings/packages.microsoft.gpg > /dev/null
-echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/packages.microsoft.gpg] https://packages.microsoft.com/repos/code stable main" \
-  | sudo tee /etc/apt/sources.list.d/vscode.list
-sudo apt update && sudo apt install -y code
+paru -S visual-studio-code-bin
+code --version
 ```
 
-### KVM + virt-manager + swtpm (stack only)
+### KVM + virt-manager + swtpm
+
 ```bash
-sudo apt install -y qemu-kvm libvirt-daemon-system libvirt-clients virt-manager \
-  bridge-utils ovmf swtpm swtpm-tools
+sudo pacman -S qemu-full libvirt virt-manager bridge-utils swtpm edk2-ovmf
 sudo usermod -aG libvirt,kvm "$USER"
 sudo systemctl enable --now libvirtd
-virt-host-validate    # expect PASS for kvm/libvirt
+virt-host-validate    # expect PASS for kvm/libvirt/IOMMU
 ```
 
-Windows 11 VM (later, in virt-manager): UEFI firmware `OVMF_CODE_4M.secboot.fd`,
+Windows 11 VM settings (in virt-manager): UEFI firmware `OVMF_CODE_4M.secboot.fd`,
 add TPM (Emulated, TIS, v2.0), 4+ vCPU host-passthrough, 8 GB RAM, 80 GB qcow2, NAT.
 Activate with the key/MSA from the old Windows install, then snapshot `clean-activated`.
 
 ---
 
-## Optional: Sway as a second session (only if you want it)
-
-KDE stays your default. To *also* have Sway available at the login screen:
+## Personal apps (Phase B step 5)
 
 ```bash
-sudo apt install -y sway swaybg swayidle swaylock waybar foot wofi \
-  xwayland grim slurp wl-clipboard dunst
+# Browsers + mail
+sudo pacman -S firefox thunderbird
+
+# Communication
+sudo pacman -S discord
+
+# Office + media
+sudo pacman -S libreoffice-fresh vlc
+
+# Optional extras — add as needed:
+# paru -S spotify          # music
+# sudo pacman -S gimp      # image editing
+# sudo pacman -S obs-studio # screen recording
+# paru -S bottles          # Windows apps via Wine
+```
+
+> On CachyOS, none of these need snaps or PPAs. All come from official Arch repos
+> or AUR and update with the rest of the system via `paru -Syu`.
+
+---
+
+## Optional: Sway as a second session
+
+KDE stays your default. To also have Sway at the login screen:
+
+```bash
+sudo pacman -S sway swaybg swayidle swaylock waybar foot wofi \
+  xorg-xwayland grim slurp wl-clipboard dunst
 mkdir -p ~/.config/sway && cp /etc/sway/config ~/.config/sway/config
 ```
 
-Log out → at the SDDM login screen, pick the session (gear/menu) → **Sway**. No greetd,
-no tuigreet — SDDM already lists every installed session. `Super+Enter` = foot terminal,
-`Super+D` = wofi launcher.
+Log out → at SDDM pick the session (gear icon) → **Sway**. No greetd needed —
+SDDM lists every installed session automatically.
 
 ---
 
 ## Restore pair-coder (Phase B step 3)
 
-The gitignored project + Claude state live in `project-state.zip` and `claude-state.zip`
-(**not** in this public repo — they hold `.env` keys and `~/.claude/.credentials.json`).
-Copy them next to `restore.sh` from your backup drive, then:
-
 ```bash
-cd ~/ubuntu-setup
-./restore.sh                 # default target ~/projects/pair-coder
+cd ~/setup
+./restore.sh    # default target ~/projects/pair-coder
 ```
 
-It clones the repo, extracts both zips, renames the Claude project slug to the Linux
-path, installs the venv, and runs `pytest -q`. Re-authenticate Claude Code once
-afterward (credentials are machine-bound); memory/transcripts/settings carry over.
+The zip bundles (`project-state.zip`, `claude-state.zip`) must be in `~/setup/`
+first — copy from your backup drive. The script is idempotent; re-run at any time.
 
 ---
 
-## Security (basic, deliberately)
+## Security
 
-- **Disk:** installer LUKS (Phase A3 step 4) if you ticked it — that's your at-rest layer.
-- **Login:** password required (A3 step 5).
-- **Firewall:** `sudo apt install -y ufw && sudo ufw enable` (denies inbound by default).
-- **Claude Code (knob that matters most):** `restore.sh` installs a least-privilege
-  `~/.claude/settings.json` — read-only inspection allowed, high-blast-radius commands
-  (`rm -rf ~`, `git push --force`, `kubectl delete`, `terraform destroy`, `aws iam delete`,
-  `curl … | sh`) denied, everything else prompts. After a week of real use, run
-  `/fewer-permission-prompts` to widen the allowlist based on what you actually ran.
-  **Never** use `--dangerously-skip-permissions`.
+- **Disk:** LUKS2 via Calamares (Phase A3) — full-disk encryption at rest.
+- **Snapshots:** snapper + snap-pac — every pacman transaction is reversible.
+- **Firewall:** `sudo pacman -S ufw && sudo ufw enable` (denies all inbound).
+- **Claude Code:** `restore.sh` installs a least-privilege `~/.claude/settings.json`.
+  After a week of real use run `/fewer-permission-prompts` to tune the allowlist.
+  Never use `--dangerously-skip-permissions`.
 
 ---
 
-## Appendix: preserve the old Windows 11 license (do before wiping the desktop)
+## Appendix: Windows 11 license preservation
 
 ```powershell
-# Link Windows to your Microsoft account first (Settings → Accounts), then:
-(Get-CimInstance -ClassName SoftwareLicensingService).OA3xOriginalProductKey  # save this
-slmgr.vbs /dli   # RETAIL/VOLUME = transferable to a VM; OEM = tied to hardware
+# On the old Windows machine before wiping:
+(Get-CimInstance -ClassName SoftwareLicensingService).OA3xOriginalProductKey
+slmgr.vbs /dli   # RETAIL/VOLUME = transferable; OEM = hardware-tied
 ```
 
-Reuse this key (or the MSA digital entitlement) when you activate the Windows 11 VM.
+Reuse this key (or MSA digital entitlement) when activating the Windows 11 VM.
+
+---
+
+## Appendix: Key differences from the Kubuntu playbook
+
+| Topic | Kubuntu 24.04 | CachyOS |
+|---|---|---|
+| Package manager | apt + 4 PPAs + curl scripts | pacman + paru pre-installed |
+| NVIDIA | `ubuntu-drivers` + reboot dance | `pacman -S nvidia` + reboot |
+| Kernel | Generic HWE | EEVDF optimized, PGO+LTO (BORE opt-in via linux-cachyos-bore) |
+| Btrfs snapshots | Optional, complex GRUB config | Pre-configured, systemd-boot, snap-pac |
+| paru / AUR helper | Not available | Pre-installed |
+| Plasma version | 5.x | 6.x |
+| Release model | Fixed LTS (2-year cycle) | Rolling |
+| Helm repo | baltocdn (broken in 2026) | `pacman -S helm` |
+| OpenTofu | Install script | `paru -S opentofu` |
+| VS Code | Microsoft apt repo | `paru -S visual-studio-code-bin` |
