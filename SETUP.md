@@ -5,11 +5,12 @@ from a blank disk to a working KDE desktop with Claude Code logged in. **Phase B
 is everything else — you paste one prompt and Claude Code does it while you watch.
 
 > **Why CachyOS?**
-> Arch-based rolling release with an optimized BORE-scheduler kernel (PGO+LTO compiled).
-> NVIDIA drivers, SRE tooling, and KVM all install from official repos or AUR — no PPAs,
-> no curl-pipe-bash scripts, no broken repo URLs. Btrfs + snapper snapshots work
-> correctly here because CachyOS uses systemd-boot (not GRUB with argon2id LUKS2
-> incompatibility). Plasma 6, always current.
+> Arch-based rolling release with an optimized kernel (EEVDF scheduler, PGO+LTO compiled;
+> BORE available as an opt-in variant). NVIDIA drivers, SRE tooling, and KVM all install
+> from official repos or AUR — no PPAs, no curl-pipe-bash scripts, no broken repo URLs.
+> Btrfs + snapper + snap-pac ship pre-configured and work correctly because CachyOS uses
+> systemd-boot (no GRUB/argon2id LUKS2 incompatibility). paru (AUR helper) pre-installed.
+> Plasma 6, always current.
 
 ---
 
@@ -42,16 +43,11 @@ You boot to the SDDM login screen (LUKS passphrase first), then KDE Plasma 6.
 ### A4. First commands (open **Konsole** from the app menu)
 
 ```bash
-# Full system update first:
-sudo pacman -Syu
+# Full system update first (paru handles both pacman + AUR, pre-installed on CachyOS):
+paru -Syu
 
-# AUR helper (paru — needed for Phase B):
-sudo pacman -S --needed base-devel git
-git clone https://aur.archlinux.org/paru.git /tmp/paru
-cd /tmp/paru && makepkg -si --noconfirm
-
-# Node (for Claude Code):
-sudo pacman -S nodejs npm
+# Essential tools + Node for Claude Code:
+sudo pacman -S --needed git base-devel curl wget unzip jq nodejs npm
 
 # Claude Code:
 sudo npm install -g @anthropic-ai/claude-code
@@ -75,16 +71,13 @@ sudo reboot
 
 After reboot verify: `nvidia-smi` should show your GPU and driver version.
 
-### A7. Snapper (Btrfs snapshots — do this before anything else breaks)
+### A7. Snapper (Btrfs snapshots — tune the pre-installed config)
+
+CachyOS ships snapper, snap-pac, and btrfs-progs pre-installed and pre-configured.
+You only need to adjust the retention policy and verify the timers are running:
 
 ```bash
-sudo pacman -S snapper snap-pac grub-btrfs inotify-tools
-
-# Root config (snapper makes /.snapshots — the installer already created the subvol):
-sudo snapper -c root create-config /
-sudo snapper -c home create-config /home
-
-# Retention policy:
+# Tune retention (default keeps too many):
 sudo sed -i 's/^TIMELINE_LIMIT_HOURLY=.*/TIMELINE_LIMIT_HOURLY="5"/;
              s/^TIMELINE_LIMIT_DAILY=.*/TIMELINE_LIMIT_DAILY="7"/;
              s/^TIMELINE_LIMIT_WEEKLY=.*/TIMELINE_LIMIT_WEEKLY="2"/;
@@ -93,13 +86,12 @@ sudo sed -i 's/^TIMELINE_LIMIT_HOURLY=.*/TIMELINE_LIMIT_HOURLY="5"/;
              /etc/snapper/configs/root
 
 sudo systemctl enable --now snapper-timeline.timer snapper-cleanup.timer snapper-boot.timer
-
-# snap-pac triggers pre/post snapshots automatically on every pacman transaction.
-# grub-btrfs regenerates the bootloader snapshot menu after each snapshot.
+snapper list   # should show existing boot snapshots
 ```
 
-Every `paru -S` install now creates a before/after snapshot. To roll back: reboot →
-at the systemd-boot menu, pick a snapshot timestamp → boot, then `sudo snapper rollback`.
+snap-pac automatically creates pre/post snapshots on every `paru`/`pacman` transaction.
+To roll back: reboot → at the systemd-boot menu, pick a snapshot → boot,
+then `sudo snapper rollback`.
 
 ### A8. Get the playbook and hand off
 
@@ -191,12 +183,15 @@ docker run --rm hello-world
 ### uv (Python) + fnm (Node version manager)
 
 ```bash
+# uv is in cachyos-extra repo:
 sudo pacman -S uv
+# fnm is in AUR:
 paru -S fnm
 echo 'eval "$(fnm env --use-on-cd)"' >> ~/.bashrc
 source ~/.bashrc
 fnm install --lts && fnm default lts-latest
-node --version
+node --version   # should show LTS version via fnm
+uv --version
 ```
 
 ### VS Code
@@ -218,6 +213,30 @@ virt-host-validate    # expect PASS for kvm/libvirt/IOMMU
 Windows 11 VM settings (in virt-manager): UEFI firmware `OVMF_CODE_4M.secboot.fd`,
 add TPM (Emulated, TIS, v2.0), 4+ vCPU host-passthrough, 8 GB RAM, 80 GB qcow2, NAT.
 Activate with the key/MSA from the old Windows install, then snapshot `clean-activated`.
+
+---
+
+## Personal apps (Phase B step 5)
+
+```bash
+# Browsers + mail
+sudo pacman -S firefox thunderbird
+
+# Communication
+sudo pacman -S discord
+
+# Office + media
+sudo pacman -S libreoffice-fresh vlc
+
+# Optional extras — add as needed:
+# paru -S spotify          # music
+# sudo pacman -S gimp      # image editing
+# sudo pacman -S obs-studio # screen recording
+# paru -S bottles          # Windows apps via Wine
+```
+
+> On CachyOS, none of these need snaps or PPAs. All come from official Arch repos
+> or AUR and update with the rest of the system via `paru -Syu`.
 
 ---
 
@@ -275,10 +294,11 @@ Reuse this key (or MSA digital entitlement) when activating the Windows 11 VM.
 
 | Topic | Kubuntu 24.04 | CachyOS |
 |---|---|---|
-| Package manager | apt + 4 PPAs + curl scripts | pacman + paru (AUR) |
+| Package manager | apt + 4 PPAs + curl scripts | pacman + paru pre-installed |
 | NVIDIA | `ubuntu-drivers` + reboot dance | `pacman -S nvidia` + reboot |
-| Kernel | Generic HWE | BORE/EEVDF optimized, PGO+LTO |
-| Btrfs snapshots | Optional, complex GRUB config | Built-in, systemd-boot, snap-pac |
+| Kernel | Generic HWE | EEVDF optimized, PGO+LTO (BORE opt-in via linux-cachyos-bore) |
+| Btrfs snapshots | Optional, complex GRUB config | Pre-configured, systemd-boot, snap-pac |
+| paru / AUR helper | Not available | Pre-installed |
 | Plasma version | 5.x | 6.x |
 | Release model | Fixed LTS (2-year cycle) | Rolling |
 | Helm repo | baltocdn (broken in 2026) | `pacman -S helm` |
